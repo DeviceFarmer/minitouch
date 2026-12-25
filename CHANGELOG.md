@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.4 (2026-12-25)
+
+* Ship the full Apache-2.0 text in LICENSE and move notices to NOTICE by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/31
+* chore: add GitHub Sponsors funding info by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/32
+* fix: lift contacts when a client or minitouch ends by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/33
+
+**Full Changelog**: https://github.com/DeviceFarmer/minitouch/compare/v1.3.3...v1.3.4
+
 ## 1.3.3 (2026-11-07)
 
 * Keep active_contacts in step with the contacts that are down by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/29
