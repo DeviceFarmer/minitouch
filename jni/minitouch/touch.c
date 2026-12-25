@@ -46,7 +46,7 @@ static int next_tracking_id(internal_state_t* state)
   }
   else
   {
-    state->tracking_id = 0;
+    state->tracking_id = TRACKING_ID_BASE;
   }
 
   return state->tracking_id;
@@ -415,6 +415,37 @@ int touch_panic_reset_all(internal_state_t* state)
   {
     return type_a_touch_panic_reset_all(state);
   }
+}
+
+// Lifts the contacts that an earlier minitouch left down because it was
+// killed. Takes the tracking ID the kernel has for each slot. Only our own
+// contacts are lifted, a finger may be on the screen as well.
+int touch_lift_leftovers(internal_state_t* state, const int* tracking_ids)
+{
+  int contact;
+  int lifted = 0;
+  int others = 0;
+
+  for (contact = 0; contact < state->max_contacts; ++contact)
+  {
+    if (tracking_ids[contact] >= TRACKING_ID_BASE)
+    {
+      WRITE_EVENT(state, EV_ABS, ABS_MT_SLOT, contact);
+      WRITE_EVENT(state, EV_ABS, ABS_MT_TRACKING_ID, -1);
+      lifted += 1;
+    }
+    else if (tracking_ids[contact] >= 0)
+    {
+      others += 1;
+    }
+  }
+
+  if (lifted > 0 && others == 0 && state->has_key_btn_touch)
+    WRITE_EVENT(state, EV_KEY, BTN_TOUCH, 0);
+
+  type_b_commit(state);
+
+  return lifted;
 }
 
 int commit(internal_state_t* state)

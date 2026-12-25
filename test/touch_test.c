@@ -9,6 +9,7 @@
 // contact where the protocol allows, and that BTN_TOUCH is down exactly
 // while contacts are.
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,7 @@ static void harness_init(harness_t* h, const config_t* config)
   h->state.has_key_btn_touch = config->has_key_btn_touch;
   h->state.has_pressure = 1;
   h->state.max_contacts = config->max_contacts;
+  h->state.tracking_id = TRACKING_ID_BASE;
   for (i = 0; i < MAX_SUPPORTED_CONTACTS; ++i)
     h->slot_tracking_id[i] = -1;
   h->tracking_id = -1;
@@ -366,6 +368,52 @@ static const struct
   {"contact out of range of an int", "d0 c d4294967296 c u4294967296 c u0 c"},
 };
 
+// An earlier minitouch was killed with contacts down, and the new one finds
+// them in the kernel. Returns 1 on success.
+static int check_leftovers(const config_t* config, const char* name,
+  int id0, int id1, int expected0, int expected1)
+{
+  harness_t h;
+  int lifted;
+  int ok;
+
+  harness_init(&h, config);
+  h.slot_tracking_id[0] = id0;
+  h.slot_tracking_id[1] = id1;
+  h.btn_touch = config->has_key_btn_touch && (id0 != -1 || id1 != -1);
+
+  lifted = touch_lift_leftovers(&h.state, h.slot_tracking_id);
+  replay(&h);
+
+  if (lifted != (id0 != expected0) + (id1 != expected1))
+    fail(&h, "wrong number of lifted contacts");
+  if (h.slot_tracking_id[0] != expected0 || h.slot_tracking_id[1] != expected1)
+    fail(&h, "wrong contacts lifted");
+  if (h.btn_touch != (config->has_key_btn_touch
+    && (expected0 != -1 || expected1 != -1)))
+    fail(&h, "wrong BTN_TOUCH");
+  if (h.frame_events != 0)
+    fail(&h, "frame not ended");
+
+  // The next tap has to work.
+  if (expected0 == -1 && expected1 == -1)
+  {
+    run_command(&h, 'd', 0);
+    if (h.slot_tracking_id[0] < TRACKING_ID_BASE)
+      fail(&h, "a contact can't be told from a real finger");
+    run_command(&h, 'c', 0);
+    run_command(&h, 'u', 0);
+    run_command(&h, 'c', 0);
+  }
+
+  ok = h.error[0] == 0;
+  if (!ok)
+    printf("FAIL %s: leftovers, %s: %s\n", config->name, name, h.error);
+
+  fclose(h.device);
+  return ok;
+}
+
 int main(void)
 {
   char error[300];
@@ -418,6 +466,21 @@ int main(void)
         break;
       }
     }
+  }
+
+  for (c = 0; c < sizeof(configs) / sizeof(configs[0]); ++c)
+  {
+    const int own = TRACKING_ID_BASE;
+
+    if (!configs[c].has_mtslot)
+      continue;
+
+    failures += !check_leftovers(&configs[c], "none", -1, -1, -1, -1);
+    failures += !check_leftovers(&configs[c], "one", own + 1, -1, -1, -1);
+    failures += !check_leftovers(&configs[c], "second only", -1, own, -1, -1);
+    failures += !check_leftovers(&configs[c], "two", INT_MAX, own, -1, -1);
+    failures += !check_leftovers(&configs[c], "a finger", 0, 65535, 0, 65535);
+    failures += !check_leftovers(&configs[c], "one and a finger", own, 7, -1, 7);
   }
 
   if (failures)

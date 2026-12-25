@@ -7,3 +7,4 @@
 /temp/
 package-lock.json
 /test/touch_test
+/test/forward_test

@@ -6,6 +6,10 @@
 
 #define MAX_SUPPORTED_CONTACTS 10
 
+// Tracking IDs of our own contacts start here. Drivers count from 0, usually
+// in 16 bits, so a real finger doesn't get this far.
+#define TRACKING_ID_BASE 0x40000000
+
 struct libevdev;
 
 extern int g_verbose;
@@ -60,6 +64,7 @@ int touch_down(internal_state_t* state, long contact, int x, int y, int pressure
 int touch_move(internal_state_t* state, long contact, int x, int y, int pressure);
 int touch_up(internal_state_t* state, long contact);
 int touch_panic_reset_all(internal_state_t* state);
+int touch_lift_leftovers(internal_state_t* state, const int* tracking_ids);
 int commit(internal_state_t* state);
 
 #endif

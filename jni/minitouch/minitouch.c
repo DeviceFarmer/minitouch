@@ -4,6 +4,7 @@
 #include <getopt.h>
 #include <limits.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,10 +16,15 @@
 
 #include <libevdev.h>
 
+#include "forward.h"
 #include "touch.h"
 
 #define VERSION 1
 #define DEFAULT_SOCKET_NAME "minitouch"
+
+// What the signal handler needs to lift the contacts that are down.
+static internal_state_t* g_state = NULL;
+static forwarded_t g_forwarded = {0};
 
 static void usage(const char* pname)
 {
@@ -276,6 +282,19 @@ static int start_server(char* sockname)
   return fd;
 }
 
+// Holds back the signals that end minitouch while the contacts change, so
+// that the signal handler never sees them half changed.
+static void hold_exit_signals(int how)
+{
+  sigset_t signals;
+
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGHUP);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGTERM);
+  sigprocmask(how, &signals, NULL);
+}
+
 static void parse_input(char* buffer, internal_state_t* state)
 {
   char* cursor;
@@ -314,10 +333,40 @@ static void parse_input(char* buffer, internal_state_t* state)
       wait = strtol(cursor, &cursor, 10);
       if (g_verbose)
         fprintf(stderr, "Waiting %ld ms\n", wait);
+      hold_exit_signals(SIG_UNBLOCK);
       usleep(wait * 1000);
+      hold_exit_signals(SIG_BLOCK);
       break;
     default:
       break;
+  }
+}
+
+static void lift_leftovers(internal_state_t* state)
+{
+  int tracking_ids[MAX_SUPPORTED_CONTACTS];
+  int contact;
+  int lifted;
+
+  // Type A devices keep no contacts in the kernel, so there is nothing to
+  // look for.
+  if (state->evdev == NULL || !state->has_mtslot)
+  {
+    return;
+  }
+
+  for (contact = 0; contact < state->max_contacts; ++contact)
+  {
+    tracking_ids[contact] =
+      libevdev_get_slot_value(state->evdev, contact, ABS_MT_TRACKING_ID);
+  }
+
+  lifted = touch_lift_leftovers(state, tracking_ids);
+
+  if (lifted > 0)
+  {
+    fprintf(stderr, "Note: lifted %d contact(s) left down by an earlier"
+      " minitouch\n", lifted);
   }
 }
 
@@ -341,54 +390,20 @@ static void io_handler(FILE* input, FILE* output, internal_state_t* state)
   while (fgets(read_buffer, sizeof(read_buffer), input) != NULL)
   {
     read_buffer[strcspn(read_buffer, "\r\n")] = 0;
+    hold_exit_signals(SIG_BLOCK);
     parse_input(read_buffer, state);
+    hold_exit_signals(SIG_UNBLOCK);
   }
 
   // Lift whatever the client left down, say if it went away in the middle
   // of a gesture, so that the next client starts with nothing down.
+  hold_exit_signals(SIG_BLOCK);
   touch_panic_reset_all(state);
+  hold_exit_signals(SIG_UNBLOCK);
 }
 
-static void proxy_handler(FILE* input, FILE* output, int proxy_fd)
+static int connect_android_service()
 {
-  char read_buffer[80];
-  FILE* proxy_input;
-  FILE* proxy_output;
-  proxy_input = fdopen(proxy_fd, "r");
-  if (proxy_input == NULL)
-  {
-    fprintf(stderr, "%s: fdopen(proxy_fd,'r')\n", strerror(errno));
-    exit(1);
-  }
-  proxy_output = fdopen(dup(proxy_fd), "w");
-  if (proxy_output == NULL)
-  {
-    fprintf(stderr, "%s: fdopen(proxy_fd,'w')\n", strerror(errno));
-    exit(1);
-  }
-  setvbuf(proxy_input, NULL, _IOLBF, 1024);
-  setvbuf(proxy_output, NULL, _IOLBF, 1024);
-
-  // Get version from the agent
-  fgets(read_buffer, sizeof(read_buffer), proxy_input);
-  fprintf(output, "%s", read_buffer);
-
-  // Get the poiner x-y range from the agent
-  fgets(read_buffer, sizeof(read_buffer), proxy_input);
-  fprintf(output, "%s", read_buffer);
-
-  // Tell pid
-  fprintf(output, "$ %d\n", getpid());
-  fflush(output);
-
-  // Forward every event to the agent
-  while (fgets(read_buffer, sizeof(read_buffer), input) != NULL)
-  {
-    fprintf(proxy_output, "%s", read_buffer);
-  }
-}
-
-int connect_android_service() {
   int service_fd = 0;
   struct sockaddr_un serv_addr;
   const char* const socketname = "minitouchagent";
@@ -408,10 +423,132 @@ int connect_android_service() {
   int err = connect(service_fd, (struct sockaddr*) &serv_addr, offsetof(struct sockaddr_un, sun_path) + 1/*\0*/ + strlen(socketname));
   if (err != 0) {
     perror("connecting socket");
+    close(service_fd);
     return -1;
   }
-  fprintf(stderr, "using Android InputManager\n");
   return service_fd;
+}
+
+// Lift whatever the client may have left down. This needs a connection of its
+// own: on the client's one, the agent may still have commands without a commit, and
+// STFService up to 2.6.0 would then take these for part of the same commit.
+static void lift_forwarded(void)
+{
+  char commands[FORWARD_LIFT_SIZE];
+  int length = forward_lift(&g_forwarded, commands);
+  int service_fd;
+
+  if (length == 0 || (service_fd = connect_android_service()) < 0)
+  {
+    return;
+  }
+
+  if (write(service_fd, commands, length) != length)
+  {
+    perror("lifting contacts");
+  }
+
+  close(service_fd);
+}
+
+// Serves one client over its own connection to the agent, which is closed
+// afterwards. The agent only sends its banner to a new connection.
+static void proxy_handler(FILE* input, FILE* output, int proxy_fd)
+{
+  char version[80];
+  char limits[80];
+  char read_buffer[80];
+  FILE* proxy_input;
+  FILE* proxy_output;
+  proxy_input = fdopen(proxy_fd, "r");
+  if (proxy_input == NULL)
+  {
+    fprintf(stderr, "%s: fdopen(proxy_fd,'r')\n", strerror(errno));
+    exit(1);
+  }
+  proxy_output = fdopen(dup(proxy_fd), "w");
+  if (proxy_output == NULL)
+  {
+    fprintf(stderr, "%s: fdopen(proxy_fd,'w')\n", strerror(errno));
+    exit(1);
+  }
+  setvbuf(proxy_input, NULL, _IOLBF, 1024);
+  setvbuf(proxy_output, NULL, _IOLBF, 1024);
+
+  // Get version and the pointer x-y range from the agent
+  if (fgets(version, sizeof(version), proxy_input) == NULL
+    || fgets(limits, sizeof(limits), proxy_input) == NULL)
+  {
+    fprintf(stderr, "Unable to read the banner of the Android service\n");
+    exit(1);
+  }
+  fprintf(output, "%s%s", version, limits);
+
+  // Tell pid
+  fprintf(output, "$ %d\n", getpid());
+  fflush(output);
+
+  // Forward every event to the agent
+  while (fgets(read_buffer, sizeof(read_buffer), input) != NULL)
+  {
+    forward_before(&g_forwarded, read_buffer);
+    fprintf(proxy_output, "%s", read_buffer);
+    forward_after(&g_forwarded, read_buffer);
+  }
+
+  fclose(proxy_output);
+  fclose(proxy_input);
+
+  hold_exit_signals(SIG_BLOCK);
+  lift_forwarded();
+  memset(&g_forwarded, 0, sizeof(g_forwarded));
+  hold_exit_signals(SIG_UNBLOCK);
+}
+
+static void handle_exit_signal(int signo)
+{
+  // Printing is not safe in a signal handler.
+  g_verbose = 0;
+
+  if (g_state != NULL)
+  {
+    touch_panic_reset_all(g_state);
+  }
+  else
+  {
+    lift_forwarded();
+  }
+
+  // SA_RESETHAND has put the default action back, which ends minitouch as
+  // soon as the handler returns.
+  raise(signo);
+}
+
+static void handle_exit_signals(void)
+{
+  const int signals[] = {SIGHUP, SIGINT, SIGTERM};
+  struct sigaction action;
+  struct sigaction previous;
+  size_t i;
+
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = handle_exit_signal;
+  action.sa_flags = SA_RESETHAND;
+  sigemptyset(&action.sa_mask);
+  for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
+  {
+    sigaddset(&action.sa_mask, signals[i]);
+  }
+
+  for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
+  {
+    // Leave ignored signals ignored, say when started with nohup.
+    if (sigaction(signals[i], NULL, &previous) == 0
+      && previous.sa_handler != SIG_IGN)
+    {
+      sigaction(signals[i], &action, NULL);
+    }
+  }
 }
 
 int main(int argc, char* argv[])
@@ -477,6 +614,7 @@ int main(int argc, char* argv[])
     if( android_service_fd == -1) {
       return EXIT_FAILURE;
     }
+    fprintf(stderr, "using Android InputManager\n");
   } else {
     state.has_mtslot =
       libevdev_has_event_code(state.evdev, EV_ABS, ABS_MT_SLOT);
@@ -523,7 +661,7 @@ int main(int argc, char* argv[])
       ? libevdev_get_abs_maximum(state.evdev, ABS_MT_SLOT) + 1
       : (state.has_tracking_id ? state.max_tracking_id + 1 : 2);
 
-    state.tracking_id = 0;
+    state.tracking_id = TRACKING_ID_BASE;
 
     int contact;
     for (contact = 0; contact < MAX_SUPPORTED_CONTACTS; ++contact)
@@ -545,6 +683,13 @@ int main(int argc, char* argv[])
       state.max_contacts = MAX_SUPPORTED_CONTACTS;
     }
   }
+
+  if (state.evdev != NULL)
+  {
+    g_state = &state;
+  }
+
+  handle_exit_signals();
 
   FILE* input;
   FILE* output;
@@ -574,6 +719,8 @@ int main(int argc, char* argv[])
       fprintf(stderr, "Reading from STDIN\n");
     }
 
+    lift_leftovers(&state);
+
     output = stderr;
     if(android_service_fd > 0) {
       proxy_handler(input, output, android_service_fd);
@@ -595,6 +742,10 @@ int main(int argc, char* argv[])
     fprintf(stderr, "Unable to start server on %s\n", sockname);
     return EXIT_FAILURE;
   }
+
+  // Not before the server is up. If the name is taken, another minitouch is
+  // running and the contacts may be the ones of its client.
+  lift_leftovers(&state);
 
   while (1)
   {
@@ -623,9 +774,20 @@ int main(int argc, char* argv[])
       exit(1);
     }
 
-    if(android_service_fd > 0) {
+    if (state.evdev == NULL)
+    {
+      // The first client gets the connection made at startup.
+      if (android_service_fd < 0
+        && (android_service_fd = connect_android_service()) < 0)
+      {
+        exit(1);
+      }
+
       proxy_handler(input, output, android_service_fd);
-    } else {
+      android_service_fd = -1;
+    }
+    else
+    {
       io_handler(input, output, &state);
     }
 
