@@ -626,6 +626,8 @@ int main(int argc, char* argv[])
       libevdev_has_event_code(state.evdev, EV_ABS, ABS_MT_TOUCH_MAJOR);
     state.has_width_major =
       libevdev_has_event_code(state.evdev, EV_ABS, ABS_MT_WIDTH_MAJOR);
+    state.has_tool_type =
+      libevdev_has_event_code(state.evdev, EV_ABS, ABS_MT_TOOL_TYPE);
 
     state.has_pressure =
       libevdev_has_event_code(state.evdev, EV_ABS, ABS_MT_PRESSURE);
