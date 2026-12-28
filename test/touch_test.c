@@ -49,6 +49,7 @@ typedef struct
   int btn_touch;
   int slot;
   int slot_tracking_id[MAX_SUPPORTED_CONTACTS];
+  int slot_tool_type[MAX_SUPPORTED_CONTACTS];
   int in_contact;      // type A: an ABS_MT_* event started a contact
   int has_x, has_y;    // type A: the current contact has a position
   int tracking_id;     // type A: the current contact's tracking ID
@@ -74,11 +75,16 @@ static void harness_init(harness_t* h, const config_t* config)
   h->state.has_mtslot = config->has_mtslot;
   h->state.has_tracking_id = config->has_tracking_id;
   h->state.has_key_btn_touch = config->has_key_btn_touch;
+  h->state.has_tool_type = config->has_mtslot;
   h->state.has_pressure = 1;
   h->state.max_contacts = config->max_contacts;
   h->state.tracking_id = TRACKING_ID_BASE;
   for (i = 0; i < MAX_SUPPORTED_CONTACTS; ++i)
+  {
     h->slot_tracking_id[i] = -1;
+    // A slot keeps the type of its last contact, here a palm.
+    h->slot_tool_type[i] = MT_TOOL_PALM;
+  }
   h->tracking_id = -1;
 }
 
@@ -164,7 +170,14 @@ static void replay(harness_t* h)
       if (ev.code == ABS_MT_SLOT)
         h->slot = ev.value;
       else if (ev.code == ABS_MT_TRACKING_ID)
+      {
         h->slot_tracking_id[h->slot] = ev.value;
+        // As if a palm used the slot before our next contact
+        if (ev.value == -1)
+          h->slot_tool_type[h->slot] = MT_TOOL_PALM;
+      }
+      else if (ev.code == ABS_MT_TOOL_TYPE)
+        h->slot_tool_type[h->slot] = ev.value;
     }
     else if (ev.type == EV_ABS && ev.code >= ABS_MT_TOUCH_MAJOR
       && ev.code <= ABS_MT_TOOL_Y)
@@ -209,6 +222,13 @@ static void check(harness_t* h)
       snprintf(message, sizeof(message),
         "contact %d is %s but the client asked for it to be %s",
         contact, down ? "down" : "up", h->client_down[contact] ? "down" : "up");
+      fail(h, message);
+    }
+
+    if (down && h->state.has_mtslot
+      && h->slot_tool_type[contact] != MT_TOOL_FINGER)
+    {
+      snprintf(message, sizeof(message), "contact %d is not a finger", contact);
       fail(h, message);
     }
 

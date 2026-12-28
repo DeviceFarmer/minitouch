@@ -46,6 +46,7 @@ typedef struct
   int has_key_btn_touch;
   int has_touch_major;
   int has_width_major;
+  int has_tool_type;
   int has_pressure;
   int min_pressure;
   int max_pressure;

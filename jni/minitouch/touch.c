@@ -304,6 +304,11 @@ static int type_b_touch_down(internal_state_t* state, int contact, int x, int y,
   WRITE_EVENT(state, EV_ABS, ABS_MT_TRACKING_ID,
     state->contacts[contact].tracking_id);
 
+  // The slot still has the type of the last contact in it. After a palm Android
+  // would drop this one, after a pen it would take it for a stylus.
+  if (state->has_tool_type)
+    WRITE_EVENT(state, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER);
+
   // Send BTN_TOUCH on first contact only.
   if (state->active_contacts == 1 && state->has_key_btn_touch)
     WRITE_EVENT(state, EV_KEY, BTN_TOUCH, 1);
