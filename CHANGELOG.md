@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.5 (2026-12-29)
+
+* fix: report contacts as fingers by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/36
+
+**Full Changelog**: https://github.com/DeviceFarmer/minitouch/compare/v1.3.4...v1.3.5
+
 ## 1.3.4 (2026-12-25)
 
 * Ship the full Apache-2.0 text in LICENSE and move notices to NOTICE by @koral-- in https://github.com/DeviceFarmer/minitouch/pull/31
